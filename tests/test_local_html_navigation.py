@@ -66,61 +66,97 @@ def fake_clock(monkeypatch):
     return clock
 
 
-def test_unconfirmed_unchanged_file_stalls_after_five_seconds(tmp_path, monkeypatch, fake_clock):
+@pytest.mark.parametrize('failures', [0, 3, 4])
+def test_simple_retry(tmp_path, monkeypatch, fake_clock, failures):
+    import sys
+    gui = Mock()
+    gui.PyAutoGUIException = type('PyAutoGUIException', (Exception,), {})
+    gui.FailSafeException = type('FailSafeException', (Exception,), {})
+    monkeypatch.setitem(sys.modules, 'pyautogui', gui)
     path = tmp_path / 'snapshot.html'
-    path.write_text('partial', encoding='utf-8')
-    monkeypatch.setattr(navigation, '_snapshot_download_row', lambda *args: None)
-    with pytest.raises(TimeoutError, match='stalled for 5s'):
-        navigation._wait_for_chrome_save(Mock(), path, 0)
-    assert fake_clock[0] == 5
-
-
-def test_confirmed_save_succeeds_without_stall_delay(tmp_path, monkeypatch, fake_clock):
-    path = tmp_path / 'snapshot.html'
-    path.write_text('complete', encoding='utf-8')
-    link = Mock()
-    link.window_text.return_value = path.name
-    link.is_enabled.return_value = True
-    row = Mock()
-    row.descendants.return_value = [link]
-    monkeypatch.setattr(navigation, '_snapshot_download_row', lambda *args: row)
-    navigation._wait_for_chrome_save(Mock(), path, 0)
-    assert fake_clock[0] == 0
-
-
-def test_growing_save_still_times_out_after_sixty_seconds(tmp_path, monkeypatch, fake_clock):
-    path = tmp_path / 'snapshot.html'
-    def progress(*args):
-        path.write_text('x' * (int(fake_clock[0] * 4) + 1), encoding='utf-8')
-        return None
-    monkeypatch.setattr(navigation, '_snapshot_download_row', progress)
-    with pytest.raises(TimeoutError, match='exceeded 60s'):
-        navigation._wait_for_chrome_save(Mock(), path, 0)
-    assert fake_clock[0] == 60
-
-
-@pytest.mark.parametrize('succeeds', [False, True])
-def test_native_save_retries_same_path(tmp_path, monkeypatch, fake_clock, succeeds):
-    import pywinauto
-    desktop = Mock()
-    native = Mock(handle=123)
-    desktop.windows.side_effect = [[], [native]]
-    monkeypatch.setattr(pywinauto, 'Desktop', Mock(return_value=desktop))
-    monkeypatch.setattr(navigation.subprocess, 'Popen', Mock())
-    chrome = tmp_path / 'chrome.exe'
-    chrome.touch()
-    monkeypatch.setattr(navigation, 'CHROME_EXECUTABLE', chrome)
-    cleanup = Mock()
-    monkeypatch.setattr(navigation, '_clean_snapshot_download', cleanup)
-    outcomes = [TimeoutError('stalled')] * 3 + ([None] if succeeds else [TimeoutError('stalled')])
-    wait = Mock(side_effect=outcomes)
-    monkeypatch.setattr(navigation, '_wait_for_chrome_save', wait)
-    path = tmp_path / 'snapshot.html'
-    if succeeds:
-        assert navigation.save_native_chrome_snapshot_2('https://example.test', path) == path
-    else:
+    calls = []
+    def launch(*args):
+        calls.append(args)
+        if len(calls) <= failures:
+            raise OSError('Chrome failed to launch')
+    monkeypatch.setattr(navigation.subprocess, 'Popen', launch)
+    gui.write.side_effect = lambda *args, **kwargs: path.write_text('saved HTML', encoding='utf-8')
+    if failures == 4:
         with pytest.raises(TimeoutError, match='after 4 attempts'):
             navigation.save_native_chrome_snapshot_2('https://example.test', path)
-    assert wait.call_count == 4
-    assert all(args.args[1] == path for args in wait.call_args_list)
-    assert cleanup.call_count == (7 if succeeds else 8)
+    else:
+        assert navigation.save_native_chrome_snapshot_2('https://example.test', path) == path
+    assert len(calls) == min(failures + 1, 4)
+
+
+@pytest.mark.parametrize('partial', [False, True])
+def test_stale_or_partial_file_is_not_success(tmp_path, monkeypatch, fake_clock, partial):
+    import sys
+    gui = Mock()
+    gui.PyAutoGUIException = type('PyAutoGUIException', (Exception,), {})
+    gui.FailSafeException = type('FailSafeException', (Exception,), {})
+    monkeypatch.setitem(sys.modules, 'pyautogui', gui)
+    launch = Mock()
+    monkeypatch.setattr(navigation.subprocess, 'Popen', launch)
+    path = tmp_path / 'snapshot.html'
+    path.write_text('old snapshot', encoding='utf-8')
+    if partial:
+        path.with_name(path.name + '.crdownload').write_text('unfinished', encoding='utf-8')
+        gui.write.side_effect = lambda *args, **kwargs: path.write_text('new HTML', encoding='utf-8')
+    with pytest.raises(TimeoutError, match='after 4 attempts'):
+        navigation.save_native_chrome_snapshot_2('https://example.test', path)
+    assert launch.call_count == 4
+    assert fake_clock[0] == 4 * (10 + navigation.SAVE_TIMEOUT_SECONDS)
+
+@pytest.mark.parametrize('failures', [0, 3, 4])
+def test_singlefile_retries_and_validates_output(tmp_path, monkeypatch, failures):
+    cli = tmp_path / 'single-file.exe'
+    chrome = tmp_path / 'chrome.exe'
+    cli.touch()
+    chrome.touch()
+    monkeypatch.setattr(navigation, 'SINGLE_FILE_EXECUTABLE', cli)
+    monkeypatch.setattr(navigation, 'CHROME_EXECUTABLE', chrome)
+    path = tmp_path / 'snapshot.html'
+    path.write_text('old snapshot', encoding='utf-8')
+    attempts = []
+    def run(command, **kwargs):
+        assert not path.exists()
+        assert command[:3] == [str(cli), 'https://example.test', str(path)]
+        assert kwargs['timeout'] == 60
+        assert kwargs['check'] is True
+        attempts.append(command)
+        if len(attempts) <= failures:
+            path.write_text('partial', encoding='utf-8')
+            raise navigation.subprocess.TimeoutExpired(command, 60)
+        path.write_text('<html>SingleFile snapshot</html>', encoding='utf-8')
+    monkeypatch.setattr(navigation.subprocess, 'run', run)
+    if failures == 4:
+        with pytest.raises(RuntimeError, match='after 4 attempts'):
+            navigation.save_native_chrome_snapshot_3('https://example.test', path)
+        assert not path.exists()
+    else:
+        assert navigation.save_native_chrome_snapshot_3('https://example.test', path) == path
+    assert len(attempts) == min(failures + 1, 4)
+
+
+def test_singlefile_rejects_empty_output(tmp_path, monkeypatch):
+    executable = tmp_path / 'tool.exe'
+    executable.touch()
+    monkeypatch.setattr(navigation, 'SINGLE_FILE_EXECUTABLE', executable)
+    monkeypatch.setattr(navigation, 'CHROME_EXECUTABLE', executable)
+    run = Mock()
+    monkeypatch.setattr(navigation.subprocess, 'run', run)
+    with pytest.raises(RuntimeError, match='nonempty HTML'):
+        navigation.save_native_chrome_snapshot_3('https://example.test', tmp_path / 'snapshot.html')
+    assert run.call_count == 4
+
+
+def test_navigation_accepts_alternative_saver(tmp_path):
+    saver = Mock()
+    page = Mock()
+    original_goto = page.goto
+    path = tmp_path / 'snapshot.html'
+    with navigation.local_html_navigation(page, path, snapshot_saver=saver):
+        page.goto('https://example.test', timeout=1000)
+    saver.assert_called_once_with('https://example.test', path)
+    original_goto.assert_called_once_with(path.as_uri(), timeout=1000)

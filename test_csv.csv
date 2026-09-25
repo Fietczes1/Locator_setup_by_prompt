@@ -1,0 +1,6 @@
+url,element_name,kind,value
+"https://www.pracuj.pl/praca/qa-engineer-krakow-aleja-jana-pawla-ii-43b,oferta,1005058514?s=3079e0da&searchId=MTc4OTY3MjM2ODk1Ny4wOTcy",Job_Title,css,h1
+"https://www.pracuj.pl/praca/qa-engineer-krakow-aleja-jana-pawla-ii-43b,oferta,1005058514?s=3079e0da&searchId=MTc4OTY3MjM2ODk1Ny4wOTcy",Job_Title,css,"[data-scroll-id=""job-title""]"
+"https://www.pracuj.pl/praca/qa-engineer-krakow-aleja-jana-pawla-ii-43b,oferta,1005058514?s=3079e0da&searchId=MTc4OTY3MjM2ODk1Ny4wOTcy",Job_Title,css,"[data-test=""text-positionName""]"
+"https://www.pracuj.pl/praca/qa-engineer-krakow-aleja-jana-pawla-ii-43b,oferta,1005058514?s=3079e0da&searchId=MTc4OTY3MjM2ODk1Ny4wOTcy",Job_Title,css,"[class=""offer-view_oheatec""]"
+"https://www.pracuj.pl/praca/qa-engineer-krakow-aleja-jana-pawla-ii-43b,oferta,1005058514?s=3079e0da&searchId=MTc4OTY3MjM2ODk1Ny4wOTcy",company_name,css,span
