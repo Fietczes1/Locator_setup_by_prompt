@@ -1,0 +1,87 @@
+
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Playwright Locator Test — Job metadata</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 40px auto; padding: 0 20px; color: #17212b; }
+    .offer-view_zHCdS { list-style: none; margin: 24px 0; padding: 0; display: grid; gap: 10px; }
+    .offer-view_zHCdS > li { border: 1px solid #ccd5df; border-radius: 8px; padding: 14px 18px; background: #f8fafc; }
+    .offer-view_WNh3i { display: flex; align-items: flex-start; gap: 14px; }
+    .offer-view_a7t46 { width: 24px; height: 24px; flex: 0 0 24px; color: #4b6c8f; }
+    .offer-view_O9ww4 { font-weight: 600; }
+    .offer-view_qyeAh { display: block; color: #607080; font-size: .9em; font-weight: 400; }
+    .offer-view_FI2aH p { margin: 2px 0; }
+    a { color: inherit; }
+    .hint { background: #edf4ff; padding: 12px 16px; border-radius: 8px; }
+  </style>
+</head>
+<body>
+  <h1>Job advertisement — locator fixture</h1>
+  <p class="hint">
+    The entire <code>&lt;ul&gt;</code> uses <code>data-testid="2"</code>.
+    Every direct <code>&lt;li&gt;</code> uses <code>data-testid="1"</code>.
+    There are eight list items in total.
+  </p>
+
+  <!-- ONE MATCH: page.get_by_test_id("2") -->
+  <ul class="offer-view_zHCdS" data-test="sections-benefit-list" data-testid="2">
+
+    <!-- MATCH 1 / 8: page.get_by_test_id("1").nth(0) -->
+    <li class="offer-view_16WRg" data-scroll-id="publication-dates" data-testid="1">
+      <div class="offer-view_a7t46" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></div>
+      <div class="offer-view_pRIyO offer-view_OXB4W" data-test="section-duration-info" data-test-duration-info="true" data-scroll-id="publication-dates">
+        <div class="offer-view_4wSqy"><div class="offer-view_O4TdQ"><div class="offer-view_Zecu6" style="width:36.654311028799896%"></div></div></div>
+        <div class="offer-view_FI2aH">
+          <p class="_typography_1ywyd_1 _typography--body_1ywyd_1 _typography--semiBold_1ywyd_1 _typography--veryGrayColor_1ywyd_1">ważna jeszcze 19 dni</p>
+          <p class="_typography_1ywyd_1 _typography--caption_1ywyd_1 _typography--semiBold_1ywyd_1 _typography--grayColor_1ywyd_1">(do 14 lis)</p>
+        </div>
+      </div>
+    </li>
+
+    <!-- MATCH 2 / 8 -->
+    <li data-test="sections-benefit-workplaces" data-scroll-id="workplaces" class="offer-view_HC-T2" data-testid="1">
+      <a class="offer-view_Kkwij offer-view_-tPkg ui_bwcfwrp ui_njg3w7p" href="#map-frame" tabindex="0" data-react-aria-pressable="true">
+        <div class="offer-view_WNh3i">
+          <div class="offer-view_a7t46" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></div>
+          <div class="offer-view_yEkSN">
+            <div class="offer-view_O9ww4" data-test="offer-badge-title">Wielicka 28, Podgórze, Kraków<span data-test="offer-badge-description" class="offer-view_qyeAh offer-view_ryeUw">małopolskie</span></div>
+          </div>
+        </div>
+      </a>
+    </li>
+
+    <!-- MATCH 3 / 8 -->
+    <li data-test="sections-benefit-contracts" data-scroll-id="contract-types" class="offer-view_HC-T2 offer-view_lSd65" data-testid="1">
+      <div class="offer-view_WNh3i"><div class="offer-view_a7t46" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></div><div class="offer-view_yEkSN"><div class="offer-view_O9ww4" data-test="offer-badge-title">umowa o pracę</div></div></div>
+    </li>
+
+    <!-- MATCH 4 / 8 -->
+    <li data-test="sections-benefit-work-schedule" data-scroll-id="work-schedules" class="offer-view_HC-T2 offer-view_lSd65" data-testid="1">
+      <div class="offer-view_WNh3i"><div class="offer-view_a7t46" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></div><div class="offer-view_yEkSN"><div class="offer-view_O9ww4" data-test="offer-badge-title">pełny etat</div></div></div>
+    </li>
+
+    <!-- MATCH 5 / 8 -->
+    <li data-test="sections-benefit-employment-type-name" data-scroll-id="position-levels" class="offer-view_HC-T2 offer-view_lSd65" data-testid="1">
+      <div class="offer-view_WNh3i"><div class="offer-view_a7t46" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></div><div class="offer-view_yEkSN"><div class="offer-view_O9ww4" data-test="offer-badge-title">specjalista / specjalistka (mid / regular)</div></div></div>
+    </li>
+
+    <!-- MATCH 6 / 8 -->
+    <li data-test="sections-benefit-work-modes-hybrid" data-scroll-id="work-modes" class="offer-view_HC-T2 offer-view_lSd65" data-testid="1">
+      <div class="offer-view_WNh3i"><div class="offer-view_a7t46" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></div><div class="offer-view_yEkSN"><div class="offer-view_O9ww4" data-test="offer-badge-title">praca hybrydowa</div></div></div>
+    </li>
+
+    <!-- MATCH 7 / 8 -->
+    <li data-test="sections-benefit-immediate-employment" data-scroll-id="attribute-primary-immediate-employment" class="offer-view_HC-T2 offer-view_lSd65" data-testid="1">
+      <div class="offer-view_WNh3i"><div class="offer-view_a7t46" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></div><div class="offer-view_yEkSN"><div class="offer-view_O9ww4" data-test="offer-badge-title">Praca od zaraz</div></div></div>
+    </li>
+
+    <!-- MATCH 8 / 8 -->
+    <li data-test="sections-benefit-remote-recruitment" data-scroll-id="remote-recruitment" class="offer-view_HC-T2 offer-view_lSd65" data-testid="1">
+      <div class="offer-view_WNh3i"><div class="offer-view_a7t46" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></div><div class="offer-view_yEkSN"><div class="offer-view_O9ww4" data-test="offer-badge-title">rekrutacja zdalna</div></div></div>
+    </li>
+  </ul>
+</body>
+</html>

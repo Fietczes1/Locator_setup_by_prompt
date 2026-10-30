@@ -3,12 +3,64 @@
 import csv
 import os
 from pathlib import Path
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 import pytest
 from playwright.sync_api import Error, Locator, Page
 from agentql.ext.playwright.sync_api.playwright_smart_locator import Page as AgentQLPage
 
+def validate_website_url(website: str) -> str:
+    from pathlib import Path
+    from urllib.parse import urlparse
+    from urllib.request import url2pathname
 
+    local_path = Path(website).expanduser()
+
+    if local_path.is_file() and local_path.suffix.lower() in (".html", ".htm"):
+        website = local_path.resolve().as_uri()
+
+    parsed_url = urlparse(website)
+
+    if parsed_url.scheme in ("http", "https"):
+        if not parsed_url.netloc:
+            raise ValueError(f"Invalid URL: {website}")
+
+    elif parsed_url.scheme == "file":
+        if parsed_url.netloc not in ("", "localhost"):
+            raise ValueError(f"Only local files are allowed: {website}")
+
+        file_path = Path(url2pathname(parsed_url.path))
+
+        if not file_path.is_file() or file_path.suffix.lower() not in (".html", ".htm"):
+            raise ValueError(f"Invalid HTML file: {website}")
+
+    else:
+        raise ValueError(f"Invalid URL or HTML file: {website}")
+
+    return website
+
+def go_up_until_tag(locator, not_allowed_tags=(    "span",
+    "strong",
+    "b",
+    "em",
+    "small",
+    "label",
+    "i",
+    "svg",
+    "path",
+    "img")):
+    current = locator
+
+    for _ in range(10):
+        tag = current.evaluate("el => el.tagName.toLowerCase()")
+
+        if tag not in not_allowed_tags:
+            return current
+
+        current = current.locator("..")
+
+    return locator
 
 from functools import wraps
 
@@ -16,11 +68,19 @@ def log_to_file(func):
     @wraps(func)
     def wrapper(*args, **kwargs):
         result = func(*args, **kwargs)
+
         with open("AI_result.csv", mode="a", encoding="utf-8") as f:
             f.writelines(result.__str__()+"\r\n")
 
+        result = go_up_until_tag(result)
+        with open("AI_result.csv", mode="a", encoding="utf-8") as f:
+            f.writelines(result.__str__()+"\r\n")
+
+
         return result
     return wrapper
+
+AgentQLPage.get_by_prompt = log_to_file(AgentQLPage.get_by_prompt)
 
 api_key = os.getenv("AGENTQL_API_KEY")
 
@@ -70,6 +130,98 @@ def _locator(page, kind, value):
 
     return methods[kind](value, exact=True)
 
+def get_common_ancestor_locator(
+    found: Locator,
+    timeout: int = 1500
+) -> Locator | None:
+    """
+    Returns:
+    - Original Locator if exactly one valid element is found.
+    - Lowest common ancestor if multiple elements share the same DOM depth.
+    - None if validation fails or no acceptable ancestor exists.
+
+    Excludes <body> and <html> as common ancestors.
+    """
+
+    if found is None:
+        return None
+
+    count = found.count()
+
+    if count == 0:
+        return None
+
+    if count == 1:
+        return found if _works(found, timeout) else None
+
+    levels_up = found.evaluate_all(
+        """
+        elements => {
+
+            function getDepth(el) {
+                let depth = 0;
+
+                while (el) {
+                    depth++;
+                    el = el.parentElement;
+                }
+
+                return depth;
+            }
+
+            // Verify that all elements are at the same DOM depth
+            const firstDepth = getDepth(elements[0]);
+
+            const sameLevel = elements.every(
+                el => getDepth(el) === firstDepth
+            );
+
+            if (!sameLevel) {
+                return -1;
+            }
+
+            // Start from the parent of the first element
+            let ancestor = elements[0].parentElement;
+            let levels = 1;
+
+            // Search upward for the lowest common ancestor
+            while (
+                ancestor &&
+                ancestor !== document.body &&
+                ancestor !== document.documentElement
+            ) {
+
+                const containsAll = elements.every(
+                    el => ancestor.contains(el)
+                );
+
+                if (containsAll) {
+                    return levels;
+                }
+
+                ancestor = ancestor.parentElement;
+                levels++;
+            }
+
+            return -1;
+        }
+        """
+    )
+
+    if levels_up < 0:
+        return None
+
+    # Move from the first matched element to the common ancestor
+    ancestor_locator = found.first
+
+    for _ in range(levels_up):
+        ancestor_locator = ancestor_locator.locator("xpath=..")
+
+    # # Validate uniqueness and visibility
+    # if not _works(ancestor_locator, timeout):
+    #     return None
+
+    return ancestor_locator
 
 def get_agentql_locator(
     page: Page,
@@ -81,7 +233,10 @@ def get_agentql_locator(
         import agentql
         page = agentql.wrap(page)
 
-    found = log_to_file(page.get_by_prompt)(prompt)
+    found = page.get_by_prompt(prompt)
+
+    if found.count() > 1:
+        found = get_common_ancestor_locator(found)
 
     if found is None or not _works(found, timeout):
         raise LookupError(
@@ -307,7 +462,11 @@ def Validation_strategy_same_site(
             if same_element:
                 working_locators.append(selector)
                 break
-
+            else:
+                log_to_file(
+                    f"Target outer HTML: {found.evaluate('el => el.outerHTML')}\n"
+                    f"Candidate outer HTML: {candidate.nth(i).evaluate('el => el.outerHTML')}"
+                )
     target.dispose()
 
     return working_locators
@@ -321,17 +480,7 @@ def validation_strategy_another_site(
     timeout: int = 1500
 ) -> list[str]:
 
-    from urllib.parse import urlparse
-
-    if website is None:
-        website = input(
-            "Please enter URL of website to test: "
-        ).strip()
-
-    parsed_url = urlparse(website)
-
-    if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
-        raise ValueError(f"Invalid URL: {website}")
+    website = validate_website_url(website)
 
     page.goto(
         website,
@@ -480,4 +629,93 @@ def test_Locator_swaping(job_title_locator, test_page, monkeypathing_function):
     )
 
     assert len(working_locators) > len(locators)
+
+@pytest.fixture
+def test_validation_strategy_another_site(
+    monkeypatch,page
+):
+    def test_id_generator():
+        while True:
+            yield "1"
+            yield "2"
+
+    ids = test_id_generator()
+
+    def fake_locator_get_by_prompt(self, *args, **kwargs):
+        return self.get_by_test_id(next(ids))
+
+    if not callable(getattr(page, "get_by_prompt", None)):
+        import agentql
+
+    wrapped_page = agentql.wrap(page)
+
+    monkeypatch.setattr(
+        type(wrapped_page),
+        "get_by_prompt",
+        fake_locator_get_by_prompt
+    )
+
+    return wrapped_page
+
+@pytest.mark.parametrize(
+    "url_1, url_2",[
+        (
+        r"C:\Users\Gaming PC\PycharmProjects\Locators_attribute_getter\tests\playwright_locator_test.html",
+        r"C:\Users\Gaming PC\PycharmProjects\Locators_attribute_getter\tests\playwright_locator_test2.html"
+    ),
+        (
+        r"C:\Users\Gaming PC\PycharmProjects\Locators_attribute_getter\tests\playwright_locator_test2.html",
+        r"C:\Users\Gaming PC\PycharmProjects\Locators_attribute_getter\tests\playwright_locator_test.html"
+    )]
+)
+
+#This test shoud prove that even when AI engine will miss then algorith will found proper box to hget text to analyzis
+def test_test_validation_strategy_another_site(test_validation_strategy_another_site,url_1, url_2):
+    result = find_element(
+            test_validation_strategy_another_site,
+            url_1,
+            url_2,
+            "test_CSV_url_comparision.csv",
+            "Example_locator",
+            "Prompt_placeholder",
+           timeout_ms = 30000
+    )
+    assert result.count() > 0
+
+@pytest.mark.parametrize(
+    "url_1, url_2", [
+        (
+                r"C:\Users\Gaming PC\PycharmProjects\Locators_attribute_getter\tests\playwright_locator_test.html",
+                r"C:\Users\Gaming PC\PycharmProjects\Locators_attribute_getter\tests\playwright_locator_test2.html"
+        ),
+        (
+                r"C:\Users\Gaming PC\PycharmProjects\Locators_attribute_getter\tests\playwright_locator_test2.html",
+                r"C:\Users\Gaming PC\PycharmProjects\Locators_attribute_getter\tests\playwright_locator_test.html"
+        )]
+)
+
+def test_get_common_ancestor_locator(page, url_1, url_2):
+
+    from itertools import combinations
+
+    page.goto(url_1)
+    result_1 = get_common_ancestor_locator(page.get_by_test_id("1"))
+    result_2 = get_common_ancestor_locator(page.get_by_test_id("2"))
+
+
+    assert result_1.evaluate(
+        "(el, target) => el === target",
+         result_2.element_handle()
+    )
+
+    page.goto(url_2)
+
+    result_3 = get_common_ancestor_locator(page.get_by_test_id("1"))
+    result_4 = get_common_ancestor_locator(page.get_by_test_id("2"))
+
+    assert result_3.evaluate(
+        "(el, target) => el === target",
+         result_4.element_handle()
+    )
+
 

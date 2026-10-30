@@ -4,3 +4,11 @@ url,element_name,kind,value
 "https://www.pracuj.pl/praca/qa-engineer-krakow-aleja-jana-pawla-ii-43b,oferta,1005058514?s=3079e0da&searchId=MTc4OTY3MjM2ODk1Ny4wOTcy",Job_Title,css,"[data-test=""text-positionName""]"
 "https://www.pracuj.pl/praca/qa-engineer-krakow-aleja-jana-pawla-ii-43b,oferta,1005058514?s=3079e0da&searchId=MTc4OTY3MjM2ODk1Ny4wOTcy",Job_Title,css,"[class=""offer-view_oheatec""]"
 "https://www.pracuj.pl/praca/qa-engineer-krakow-aleja-jana-pawla-ii-43b,oferta,1005058514?s=3079e0da&searchId=MTc4OTY3MjM2ODk1Ny4wOTcy",company_name,css,span
+"https://www.pracuj.pl/praca/qa-automation-engineer-k-m-warszawa,oferta,1005095585?s=e7d07e69&searchId=MTc5MDc5Mjg0MDU1NS40ODE=",company_name,css,"h2[data-scroll-id=""employer-name""]"
+"https://www.pracuj.pl/praca/qa-automation-engineer-k-m-warszawa,oferta,1005095585?s=e7d07e69&searchId=MTc5MDc5Mjg0MDU1NS40ODE=",company_name,css,"h2[data-test=""text-employerName""]"
+"https://www.pracuj.pl/praca/qa-automation-engineer-k-m-warszawa,oferta,1005095585?s=e7d07e69&searchId=MTc5MDc5Mjg0MDU1NS40ODE=",company_name,css,"h2[class=""offer-view_c4wjx6a""]"
+"https://www.pracuj.pl/praca/senior-lead-automation-tester-in-python-krakow-fabryczna-1a,oferta,1005173921?s=96bd10f1&searchId=MTc5MzAzMjkxNTcyOS43ODE=&ref=top_boosterAI_L0_1_1_1",Job_Title,css,"h1[class=""offer-view_Cs0FM""]"
+"https://www.pracuj.pl/praca/senior-lead-automation-tester-in-python-krakow-fabryczna-1a,oferta,1005173921?s=96bd10f1&searchId=MTc5MzAzMjkxNTcyOS43ODE=&ref=top_boosterAI_L0_1_1_1",Job_Title,css,"h1[data-scroll-id=""job-title""]"
+"https://www.pracuj.pl/praca/senior-lead-automation-tester-in-python-krakow-fabryczna-1a,oferta,1005173921?s=96bd10f1&searchId=MTc5MzAzMjkxNTcyOS43ODE=&ref=top_boosterAI_L0_1_1_1",Job_Title,css,"h1[data-test=""text-positionName""]"
+"https://www.pracuj.pl/praca/senior-lead-automation-tester-in-python-krakow-fabryczna-1a,oferta,1005173921?s=96bd10f1&searchId=MTc5MzAzMjkxNTcyOS43ODE=&ref=top_boosterAI_L0_1_1_1",location,css,"div[class=""offer-view_O9ww4""]"
+"https://www.pracuj.pl/praca/senior-lead-automation-tester-in-python-krakow-fabryczna-1a,oferta,1005173921?s=96bd10f1&searchId=MTc5MzAzMjkxNTcyOS43ODE=&ref=top_boosterAI_L0_1_1_1",location,css,"div[data-test=""offer-badge-title""]"
