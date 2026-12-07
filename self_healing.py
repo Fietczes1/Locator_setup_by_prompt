@@ -2,6 +2,7 @@
 
 import csv
 import os
+import warnings
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
@@ -359,7 +360,7 @@ def find_element(
             f"Prompt did not find one visible element: {element_name}"
         )
 
-# 1. Generate possible static selectors from AgentQL element
+    # 1. Generate possible static selectors from AgentQL element
     locators = _locator_attributes_css(
         found,
         timeout_ms
@@ -374,23 +375,24 @@ def find_element(
     )
 
     if not locators:
-        raise LookupError(
-            f"No selector passed validation on original site: {element_name}"
-        )
+        warnings.warn(f"No reusable selector found for {element_name}", stacklevel=2)
+        return found
 
-    # 3. Validate surviving selectors on another website
-    locators = validation_strategy_another_site(
-        page=page,
-        locators=locators,
-        prompt=prompt,
-        website=url_2,
-        timeout=timeout_ms
-    )
+    # Verify candidates on the secondary page and restore the original page.
+    try:
+        locators = validation_strategy_another_site(
+            page=page,
+            locators=locators,
+            prompt=prompt,
+            website=url_2,
+            timeout=timeout_ms,
+        )
+    finally:
+        page.goto(url)
 
     if not locators:
-        raise LookupError(
-            f"No selector passed validation on another site: {element_name}"
-        )
+        warnings.warn(f"No selector passed secondary validation for {element_name}", stacklevel=2)
+        return found
 
     # 4. Remove old selectors for this URL + element
     rows = [
@@ -430,10 +432,6 @@ def find_element(
         writer.writeheader()
         writer.writerows(rows)
 
-    # validation_strategy_another_site changed the current page.
-    # Return to the original website before returning its locator.
-    page.goto(url)
-
     return page.locator(locators[0])
 
 def Validation_strategy_same_site(
@@ -447,27 +445,18 @@ def Validation_strategy_same_site(
 
     target = found.element_handle(timeout=timeout)
 
-    for selector in locators:
-        candidate = page.locator(selector)
-
-        if candidate.count() == 0:
-            continue
-
-        for i in range(candidate.count()):
-            same_element = candidate.nth(i).evaluate(
-                "(el, target) => el === target",
-                target
-            )
-
-            if same_element:
-                working_locators.append(selector)
-                break
-            else:
-                log_to_file(
-                    f"Target outer HTML: {found.evaluate('el => el.outerHTML')}\n"
-                    f"Candidate outer HTML: {candidate.nth(i).evaluate('el => el.outerHTML')}"
-                )
-    target.dispose()
+    try:
+        for selector in locators:
+            candidate = page.locator(selector)
+            try:
+                if candidate.count() == 1 and candidate.evaluate(
+                    "(el, target) => el === target", target, timeout=timeout
+                ):
+                    working_locators.append(selector)
+            except Error:
+                continue
+    finally:
+        target.dispose()
 
     return working_locators
 
