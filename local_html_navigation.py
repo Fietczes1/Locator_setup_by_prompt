@@ -103,12 +103,13 @@ def save_native_chrome_snapshot_2(url, snapshot_path):
             pyautogui.hotkey("ctrl", "s")
             time.sleep(5)
             pyautogui.hotkey("ctrl", "a")
-            pyautogui.write(str(snapshot_path).split('\\')[-1], interval=0.01)
+            pyautogui.write(str(snapshot_path), interval=0.01)
             pyautogui.press("enter")
             deadline = time.monotonic() + SAVE_TIMEOUT_SECONDS
-            time.sleep(5)
-            pyautogui.press("left")
-            pyautogui.press("enter")
+            if old_stamp is not None:
+                time.sleep(5)
+                pyautogui.press("left")
+                pyautogui.press("enter")
 
             previous, stable_since = None, None
             while time.monotonic() < deadline:

@@ -3,6 +3,7 @@
 import csv
 import os
 import warnings
+from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
@@ -305,16 +306,30 @@ def _locator_attributes_css(found, timeout):
     return data["attributes"] #locators
 
 
+def _new_verification_page(page: Page) -> Page:
+    context = page.context
+    try:
+        return context.new_page()
+    except Error as error:
+        # Pages made with Browser.new_page() own a single-page context.
+        if error.message != "Please use browser.new_context()" or context.browser is None:
+            raise
+        return context.browser.new_page()
+
+
 def find_element(
     page: Page,
     url: str,
-    url_2: str,
+    url_2: str | None,
     csv_path: str | Path,
     element_name: str,
     prompt: str,
     *,
     timeout_ms: int = 1500,
+    navigate: bool = True,
+    verification_navigation=nullcontext,
 ) -> Locator:
+    """Find a locator on page. Pass None for url_2 to skip cross-page verification."""
 
     if timeout_ms <= 0:
         raise ValueError("timeout_ms must be positive")
@@ -323,7 +338,8 @@ def find_element(
 
     rows = _read(path)
 
-    page.goto(url)
+    if navigate:
+        page.goto(url)
 
     def matches(row):
         return (
@@ -378,21 +394,23 @@ def find_element(
         warnings.warn(f"No reusable selector found for {element_name}", stacklevel=2)
         return found
 
-    # Verify candidates on the secondary page and restore the original page.
-    try:
-        locators = validation_strategy_another_site(
-            page=page,
-            locators=locators,
-            prompt=prompt,
-            website=url_2,
-            timeout=timeout_ms,
-        )
-    finally:
-        page.goto(url)
+    if url_2 is not None:
+        verification_page = _new_verification_page(page)
+        try:
+            with verification_navigation(verification_page):
+                locators = validation_strategy_another_site(
+                    page=verification_page,
+                    locators=locators,
+                    prompt=prompt,
+                    website=url_2,
+                    timeout=timeout_ms,
+                )
+        finally:
+            verification_page.close()
 
-    if not locators:
-        warnings.warn(f"No selector passed secondary validation for {element_name}", stacklevel=2)
-        return found
+        if not locators:
+            warnings.warn(f"No selector passed secondary validation for {element_name}", stacklevel=2)
+            return found
 
     # 4. Remove old selectors for this URL + element
     rows = [

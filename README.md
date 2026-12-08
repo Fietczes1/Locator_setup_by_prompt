@@ -23,16 +23,23 @@ from self_healing import find_element
 
 with sync_playwright() as pw:
     with pw.chromium.launch() as browser:
-        page = browser.new_page()
+        page = browser.new_context().new_page()
         locator = find_element(
-            page, "https://example.com", "locators.csv",
+            page, "https://example.com", None, "locators.csv",
             "more_info", "The link to learn more about example domains",
         )
         locator.click()
 ```
 
-Or run `python main.py URL CSV ELEMENT_NAME "description of the element"`.
+Or run `python main.py URL VERIFICATION_URL CSV_PATH ELEMENT_NAME "description of the element"`.
 The CLI prints the element's HTML and closes the browser.
+
+Pass `None` as the verification URL to validate recovered selectors only on
+the source page. Pass `navigate=False` to search an already-open page while
+using the supplied source URL as the CSV key. When verification is enabled,
+use a page created with `browser.new_context().new_page()` to share browser
+context state with the temporary verification page. A page created directly
+with `browser.new_page()` uses a separate context for verification.
 
 ## CSV format
 

@@ -1,8 +1,10 @@
-﻿"""Command-line example: python main.py URL CSV ELEMENT PROMPT."""
+﻿"""Find a locator and print the matched element HTML."""
 import argparse
-import sys
 import unittest
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
+from functools import partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import agentql
 
@@ -21,44 +23,46 @@ from datetime import datetime
 
 
 def main(
-        base_url: str = None,
-        verification_url: str = None,
-        csv_file_name: str = None,
-        name: str = None,
-        prompt: str = None,
+        base_url: str,
+        verification_url: str | None,
+        csv_file_name: str,
+        name: str,
+        prompt: str,
         *, locator_check=None, local_html=False, browser_channel=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-
-    if len(sys.argv) == 6:
-        for argument in ("url", "url_2" ,"csv_path", "element_name", "prompt"):
-            parser.add_argument(argument)
-        args = parser.parse_args()
-    else:
-        for elements in [base_url,
-        verification_url,
-        csv_file_name,
-        name,
-        prompt]:
-            sys.argv.append(elements)
-        for argument in ("url", "url_2" ,"csv_path", "element_name", "prompt"):
-            parser.add_argument(argument)
-        args = parser.parse_args()
-
     with sync_playwright() as pw:
         with pw.chromium.launch(headless=False, channel=browser_channel) as browser:
-            page = agentql.wrap(browser.new_page()) if local_html else browser.new_page()
-            navigation = (
-                local_html_navigation(page)
-                if local_html else nullcontext(page)
-            )
-            with navigation:
-                locator = find_element(page, **vars(args))
+            page = browser.new_context().new_page()
+            with ExitStack() as stack:
+                verification_navigation = nullcontext
+                if local_html:
+                    page = agentql.wrap(page)
+                    stack.enter_context(local_html_navigation(page))
+                    if verification_url is not None:
+                        snapshot_dir = stack.enter_context(TemporaryDirectory())
+                        verification_navigation = partial(
+                            local_html_navigation,
+                            snapshot_path=Path(snapshot_dir) / "verification.html",
+                        )
+                locator = find_element(
+                    page, base_url, verification_url, csv_file_name, name, prompt,
+                    verification_navigation=verification_navigation,
+                )
                 if locator_check is not None:
                     locator_check(locator)
                 print(locator.evaluate("el => el.outerHTML"))
 
 
-if __name__ == "__main__":
+def cli(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("base_url", metavar="URL")
+    parser.add_argument("verification_url", metavar="VERIFICATION_URL")
+    parser.add_argument("csv_file_name", metavar="CSV_PATH")
+    parser.add_argument("name", metavar="ELEMENT_NAME")
+    parser.add_argument("prompt", metavar="PROMPT")
+    main(**vars(parser.parse_args(argv)))
+
+
+def run_pracuj_demo():
     job_fields = {
         "name": [
             #"job_title",
@@ -175,35 +179,35 @@ def Call_of_try_for_Hitachi():
 #     "Job_Title",
 #     "Znajdź nazwę stanowiska pracy lub tytuł ogłoszenia")
 
-@pytest.fixture(scope="function")
-def fake_sys_args(monkeypatch):
-    from datetime import datetime
+@pytest.fixture
+def typical_scenario_args():
+    return (
+        "https://www.pracuj.pl/praca/senior-lead-automation-tester-in-python-krakow-fabryczna-1a,oferta,1005173921?s=96bd10f1&searchId=MTc5MzAzMjkxNTcyOS43ODE=&ref=top_boosterAI_L0_1_1_1",
+        "https://www.pracuj.pl/praca/qa-engineer-krakow-wielicka-28,oferta,1005161100?s=96bd10f1&searchId=MTc5MzAzMjkxNTcyOS43ODE=&ref=top_boosterAI_L0_2_1_1",
+        f"test_csv_{datetime.now().strftime("%Y-%m-%d_%H-%M-%S")}.csv",
+        "Job_Title",
+        "Znajdź nazwę stanowiska pracy lub tytuł ogłoszenia",
+    )
 
-    monkeypatch.setattr(sys, "argv",
-["main.py",
-    "https://www.pracuj.pl/praca/senior-lead-automation-tester-in-python-krakow-fabryczna-1a,oferta,1005173921?s=96bd10f1&searchId=MTc5MzAzMjkxNTcyOS43ODE=&ref=top_boosterAI_L0_1_1_1",
-    "https://www.pracuj.pl/praca/qa-engineer-krakow-wielicka-28,oferta,1005161100?s=96bd10f1&searchId=MTc5MzAzMjkxNTcyOS43ODE=&ref=top_boosterAI_L0_2_1_1",
-    f"test_csv_{datetime.now().strftime("%Y-%m-%d_%H-%M-%S")}.csv",
-    "Job_Title",
-    "Znajdź nazwę stanowiska pracy lub tytuł ogłoszenia",],)
 
-def test_typical_scenario(fake_sys_args, monkeypatch):
+def test_typical_scenario(typical_scenario_args, monkeypatch):
     monkeypatch.setattr(
         AgentQLPage,
         "get_by_prompt",
         static_substitute_of_get_by_propmpt,
     )
-    main(locator_check=check_job_title, local_html=True, browser_channel="chrome")
+    main(
+        *typical_scenario_args,
+        locator_check=check_job_title,
+        local_html=True,
+        browser_channel="chrome",
+    )
 
 
 @pytest.fixture(scope="session")
 def hitachi_csv_file():
     return f"Hitachi_csv_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}.csv"
 
-
-@pytest.fixture(scope="function")
-def clean_sys_argv(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["main.py"])
 
 @pytest.mark.parametrize(
     ("element_name", "prompt"),
@@ -212,7 +216,7 @@ def clean_sys_argv(monkeypatch):
 )
 
 
-def test_hitachi(clean_sys_argv, element_name, prompt, hitachi_csv_file):
+def test_hitachi(element_name, prompt, hitachi_csv_file):
 
     base_url = (
         "https://www.hitachienergy.com/pl/pl/careers/open-jobs/details/JID3-226845"
@@ -232,3 +236,7 @@ def test_hitachi(clean_sys_argv, element_name, prompt, hitachi_csv_file):
         local_html=True,
         browser_channel="chrome"
     )
+
+
+if __name__ == "__main__":
+    cli()
