@@ -7,13 +7,16 @@ for its use by the locator application.
 
 ## Public navigation interface
 
+Blue nodes mark where snapshot paths are supplied. The source and verification
+pages use separate navigation contexts and snapshot paths.
+
 ```mermaid
 flowchart TD
-    ENTER["Enter local_html_navigation with page, snapshot_path and optional snapshot_saver"] --> RESOLVE["Resolve snapshot path; use saver _2 unless another saver is supplied"]
+    ENTER["Enter local_html_navigation with page, optional snapshot_path and optional snapshot_saver"] --> RESOLVE["Resolve the supplied path or allocate a temporary path; default to saver _2"]
     RESOLVE --> REMEMBER["Remember original page.goto"]
     REMEMBER --> PATCH["Temporarily replace goto on this page"]
     PATCH --> CALL["Caller invokes page.goto with URL and options"]
-    CALL --> CAPTURE[["snapshot_saver receives the requested URL and fixed snapshot path"]]
+    CALL --> CAPTURE[["snapshot_saver receives the requested URL and chosen snapshot path"]]
     CAPTURE -->|Success| ORIGINAL["Call original goto with snapshot file URI and unchanged remaining arguments"]
     ORIGINAL --> RESPONSE["Return original goto response to caller"]
     RESPONSE --> AGAIN{"Another navigation within the context?"}
@@ -22,10 +25,12 @@ flowchart TD
     CAPTURE -->|Error| FAIL["Propagate error; do not navigate to the snapshot"]
     ORIGINAL -->|Error| FAIL
     FAIL -->|Context exits| RESTORE
+    classDef navigationReview fill:#e0f2fe,stroke:#0369a1,stroke-width:2px,color:#0c4a6e;
+    class ENTER,RESOLVE,CAPTURE navigationReview;
 ```
 
-For AgentQL integration, wrap the page with `agentql.wrap(page)` **before**
-entering this context. The browser lifecycle belongs to the caller.
+The context accepts a plain Playwright page. The browser lifecycle belongs
+to the caller.
 
 ## Default capture: `save_native_chrome_snapshot_2`
 
@@ -36,8 +41,8 @@ flowchart TD
     ATTEMPT --> STAMP["Remember existing file modification time"]
     STAMP --> CHROME["Launch native Chrome with URL; wait 5 seconds"]
     CHROME --> DIALOG["Press Ctrl+S; wait 5 seconds"]
-    DIALOG --> NAME["Select filename field, type snapshot basename and press Enter"]
-    NAME --> DEADLINE["Start 60-second deadline; wait 5 seconds and confirm overwrite"]
+    DIALOG --> NAME["Select filename field, type full snapshot path and press Enter"]
+    NAME --> DEADLINE["Start 60-second deadline; confirm overwrite if a prior snapshot exists"]
     DEADLINE --> CHECK{"HTML exists, is nonempty, has changed since attempt began, and matching .crdownload is absent?"}
     CHECK -->|Yes| STABLE{"Size and modification time unchanged for 5 seconds?"}
     STABLE -->|Yes| SUCCESS["Return snapshot path"]
@@ -53,11 +58,9 @@ flowchart TD
     ATTEMPT -. "PyAutoGUI emergency fail-safe" .-> STOP["Raise immediately without retry"]
 ```
 
-The current code types only the **basename** into Save As, while checking the
-resolved full path afterward. Chrome's Save As directory must therefore already
-match `snapshot_path.parent`. File checks are a heuristic: they do not confirm
-that every companion asset has finished downloading. Retries repeat the capture
-without cancelling previous downloads or cleaning their asset folders.
+The saver enters the resolved snapshot path in Save As. The file stability
+check monitors the HTML itself. Retries repeat the capture without cancelling
+previous downloads or cleaning their asset folders.
 
 ## Alternative capture: `save_native_chrome_snapshot_3`
 
@@ -105,7 +108,7 @@ leaves the Chrome window open. It is not the default saver.
 | Constant | Purpose |
 | --- | --- |
 | `CHROME_EXECUTABLE` | Installed Chrome executable used by all three savers |
-| `SNAPSHOT_PATH` | Default fixed HTML file in the project root |
+| `SNAPSHOT_PATH` | Example output file for explicit captures |
 | `SAVE_TIMEOUT_SECONDS` | 60-second save/process limit in the retrying savers |
 | `PAGE_LOAD_SECONDS` | 20-second delay used by the original saver and SingleFile; `_2` uses its own 5-second waits |
 | `SINGLE_FILE_EXECUTABLE` | SingleFile release executable, defaulting to `tools/single-file.exe` |

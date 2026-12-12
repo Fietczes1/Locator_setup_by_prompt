@@ -6,12 +6,9 @@ from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import agentql
-
 from playwright.sync_api import sync_playwright
 from local_html_navigation import local_html_navigation
 from self_healing import (
-    AgentQLPage,
     find_element,
     static_substitute_of_get_by_propmpt,
     test_job_title as check_job_title,
@@ -28,24 +25,26 @@ def main(
         csv_file_name: str,
         name: str,
         prompt: str,
-        *, locator_check=None, local_html=False, browser_channel=None):
-    with sync_playwright() as pw:
+        *, locator_check=None, local_html=False, browser_channel=None, resolver=None):
+    with ExitStack() as snapshots, sync_playwright() as pw:
         with pw.chromium.launch(headless=False, channel=browser_channel) as browser:
             page = browser.new_context().new_page()
             with ExitStack() as stack:
                 verification_navigation = nullcontext
                 if local_html:
-                    page = agentql.wrap(page)
-                    stack.enter_context(local_html_navigation(page))
+                    snapshot_dir = Path(snapshots.enter_context(TemporaryDirectory()))
+                    stack.enter_context(
+                        local_html_navigation(page, snapshot_path=snapshot_dir / "source.html")
+                    )
                     if verification_url is not None:
-                        snapshot_dir = stack.enter_context(TemporaryDirectory())
                         verification_navigation = partial(
                             local_html_navigation,
-                            snapshot_path=Path(snapshot_dir) / "verification.html",
+                            snapshot_path=snapshot_dir / "verification.html",
                         )
                 locator = find_element(
                     page, base_url, verification_url, csv_file_name, name, prompt,
                     verification_navigation=verification_navigation,
+                    resolver=resolver,
                 )
                 if locator_check is not None:
                     locator_check(locator)
@@ -190,17 +189,13 @@ def typical_scenario_args():
     )
 
 
-def test_typical_scenario(typical_scenario_args, monkeypatch):
-    monkeypatch.setattr(
-        AgentQLPage,
-        "get_by_prompt",
-        static_substitute_of_get_by_propmpt,
-    )
+def test_typical_scenario(typical_scenario_args):
     main(
         *typical_scenario_args,
         locator_check=check_job_title,
         local_html=True,
         browser_channel="chrome",
+        resolver=static_substitute_of_get_by_propmpt,
     )
 
 

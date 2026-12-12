@@ -1,10 +1,11 @@
 
 """Save a native Chrome page with Ctrl+S before navigating to a local snapshot."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 import time
 from unittest.mock import patch
 from uuid import uuid4
@@ -170,22 +171,25 @@ def save_native_chrome_snapshot_3(url, snapshot_path):
 
 
 @contextmanager
-def local_html_navigation(page, snapshot_path=SNAPSHOT_PATH, *, snapshot_saver=None):
-    """Patch an already wrapped AgentQL page; capture each requested URL.
+def local_html_navigation(page, snapshot_path=None, *, snapshot_saver=None):
+    """Temporarily redirect a Playwright page to a snapshot of each requested URL.
 
     Native Chrome opens the caller's URL, then Playwright opens the snapshot.
     Other goto arguments are forwarded unchanged to Playwright.
     """
-    snapshot_path = Path(snapshot_path).resolve()
-    snapshot_saver = snapshot_saver or save_native_chrome_snapshot_2
-    original_goto = page.goto
+    with ExitStack() as stack:
+        if snapshot_path is None:
+            snapshot_path = Path(stack.enter_context(TemporaryDirectory())) / "snapshot.html"
+        snapshot_path = Path(snapshot_path).resolve()
+        snapshot_saver = snapshot_saver or save_native_chrome_snapshot_2
+        original_goto = page.goto
 
-    def goto_local_snapshot(url, *args, **kwargs):
-        snapshot_saver(url, snapshot_path)
-        return original_goto(snapshot_path.as_uri(), *args, **kwargs)
+        def goto_local_snapshot(url, *args, **kwargs):
+            snapshot_saver(url, snapshot_path)
+            return original_goto(snapshot_path.as_uri(), *args, **kwargs)
 
-    with patch.object(page, "goto", goto_local_snapshot):
-        yield page
+        with patch.object(page, "goto", goto_local_snapshot):
+            yield page
 
 def test_save_native_chrome_snapshot_2():
     save_native_chrome_snapshot_2("https://www.pracuj.pl/praca/senior-qa-manual-tester-wroclaw,oferta,1005047745?sug=oferta_bottom_bd_6", SNAPSHOT_PATH)

@@ -1,16 +1,23 @@
 """Small synchronous CSV-backed locator fallback for Playwright and AgentQL."""
 
+import atexit
 import csv
+from datetime import datetime, timezone
+import json
 import os
+import subprocess
+import sys
 import warnings
+from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Lock
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 import pytest
 from playwright.sync_api import Error, Locator, Page
-from agentql.ext.playwright.sync_api.playwright_smart_locator import Page as AgentQLPage
 
 def validate_website_url(website: str) -> str:
     from pathlib import Path
@@ -64,29 +71,12 @@ def go_up_until_tag(locator, not_allowed_tags=(    "span",
 
     return locator
 
-from functools import wraps
+LocatorResolver = Callable[[Page, str], Locator | None]
 
-def log_to_file(func):
-    @wraps(func)
-    def wrapper(*args, **kwargs):
-        result = func(*args, **kwargs)
-
-        with open("AI_result.csv", mode="a", encoding="utf-8") as f:
-            f.writelines(result.__str__()+"\r\n")
-
-        result = go_up_until_tag(result)
-        with open("AI_result.csv", mode="a", encoding="utf-8") as f:
-            f.writelines(result.__str__()+"\r\n")
-
-
-        return result
-    return wrapper
-
-AgentQLPage.get_by_prompt = log_to_file(AgentQLPage.get_by_prompt)
-
-api_key = os.getenv("AGENTQL_API_KEY")
-
-FIELDS = ("url", "element_name", "kind", "value")
+LEGACY_FIELDS = ("url", "element_name", "kind", "value")
+FIELDS = ("url", "verification_url", "element_name", "kind", "value", "validity", "added_at")
+_save_worker = None
+_save_worker_lock = Lock()
 
 
 def _read(path):
@@ -99,7 +89,8 @@ def _read(path):
     with path.open(newline="", encoding="utf-8-sig") as stream:
         reader = csv.DictReader(stream)
 
-        if reader.fieldnames != list(FIELDS):
+        fields = tuple(reader.fieldnames or ())
+        if fields not in (LEGACY_FIELDS, FIELDS):
             raise ValueError(
                 f"CSV must have these columns: {','.join(FIELDS)}"
             )
@@ -107,12 +98,83 @@ def _read(path):
         rows = list(reader)
 
     if any(
-        set(row) != set(FIELDS) or None in row.values()
+        set(row) != set(fields) or None in row.values()
         for row in rows
     ):
         raise ValueError("CSV contains an incomplete or malformed row")
 
+    if fields == LEGACY_FIELDS:
+        for row in rows:
+            row.update(verification_url="", validity="UNKNOWN", added_at="")
     return rows
+
+
+def _stage_csv(pending_path, rows):
+    pending_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = None
+    try:
+        with NamedTemporaryFile(
+            mode="w",
+            newline="",
+            encoding="utf-8",
+            dir=pending_path.parent,
+            prefix=f"{pending_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as stream:
+            temporary_path = Path(stream.name)
+            writer = csv.DictWriter(stream, fieldnames=FIELDS)
+            writer.writeheader()
+            writer.writerows(rows)
+            stream.flush()
+            os.fsync(stream.fileno())
+        # Publish only a complete CSV and preserve an existing pending update.
+        if os.name == "nt":
+            temporary_path.rename(pending_path)
+        else:
+            os.link(temporary_path, pending_path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
+def _close_save_worker():
+    global _save_worker
+    if _save_worker is not None:
+        _save_worker.stdin.close()
+        _save_worker.wait()
+        _save_worker.stdout.close()
+        _save_worker = None
+
+
+atexit.register(_close_save_worker)
+
+
+def _save_pending_csv(pending_path, path):
+    global _save_worker
+    with _save_worker_lock:
+        try:
+            if _save_worker is None or _save_worker.poll() is not None:
+                _close_save_worker()
+                _save_worker = subprocess.Popen(
+                    [sys.executable, str(Path(__file__).with_name("csv_save_worker.py"))],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    encoding="ascii",
+                )
+            request = json.dumps([str(pending_path), str(path)])
+            _save_worker.stdin.write(f"{request}\n")
+            _save_worker.stdin.flush()
+            response = _save_worker.stdout.readline()
+        except OSError as error:
+            raise OSError(f"Could not save {path} from {pending_path}") from error
+
+    if not response:
+        raise OSError(f"CSV save worker exited while saving {path} from {pending_path}")
+    failure = json.loads(response)
+    if failure is not None:
+        message = f"Could not save from {pending_path}: {failure['message']}"
+        raise OSError(failure["errno"], message, str(path))
 
 
 def _locator(page, kind, value):
@@ -228,17 +290,31 @@ def get_common_ancestor_locator(
 def get_agentql_locator(
     page: Page,
     prompt: str,
-    timeout: int
+    timeout: int = 30000,
 ) -> Locator:
+    """Resolve a prompt with the optional AgentQL integration."""
 
     if not callable(getattr(page, "get_by_prompt", None)):
-        import agentql
+        try:
+            import agentql
+        except ModuleNotFoundError as error:
+            if error.name != "agentql":
+                raise
+            raise RuntimeError(
+                "Locator recovery requires AgentQL or a custom resolver. "
+                "Install agentql or pass resolver=."
+            ) from error
         page = agentql.wrap(page)
 
     found = page.get_by_prompt(prompt)
 
-    if found.count() > 1:
+    if found is not None and found.count() > 1:
         found = get_common_ancestor_locator(found)
+    if found is not None:
+        original = found
+        found = go_up_until_tag(found)
+        with open("AI_result.csv", mode="a", encoding="utf-8") as stream:
+            stream.write(f"{original}\n{found}\n")
 
     if found is None or not _works(found, timeout):
         raise LookupError(
@@ -328,29 +404,45 @@ def find_element(
     timeout_ms: int = 1500,
     navigate: bool = True,
     verification_navigation=nullcontext,
+    resolver: LocatorResolver | None = None,
 ) -> Locator:
-    """Find a locator on page. Pass None for url_2 to skip cross-page verification."""
+    """Find a locator on page, using resolver(page, prompt) on cache misses.
+
+    Pass None for url_2 to skip cross-page verification. Without a custom
+    resolver, recovery loads AgentQL when needed.
+    """
 
     if timeout_ms <= 0:
         raise ValueError("timeout_ms must be positive")
 
-    path = Path(csv_path)
+    path = Path(csv_path).absolute()
+    pending_path = path.with_name(f"{path.name}.pending")
+    if pending_path.exists():
+        _save_pending_csv(pending_path, path)
 
     rows = _read(path)
 
     if navigate:
         page.goto(url)
 
+    verification_url = url_2 or ""
+    success = "VALID" if verification_url else "SINGLE_PAGE"
+
     def matches(row):
         return (
             row["url"] == url
             and row["element_name"] == element_name
+            and row["verification_url"] == verification_url
         )
 
     # Try already stored locators from CSV
     for row in rows:
 
         if not matches(row):
+            continue
+        if row["validity"] != success and not (
+            not verification_url and row["validity"] == "UNKNOWN"
+        ):
             continue
 
         try:
@@ -369,7 +461,7 @@ def find_element(
     # No stored locator worked.
     # Use AgentQL to find the element.
 
-    found = get_agentql_locator(page, prompt, 30000)
+    found = get_agentql_locator(page, prompt) if resolver is None else resolver(page, prompt)
 
     if found is None or not _works(found, timeout_ms):
         raise LookupError(
@@ -377,24 +469,24 @@ def find_element(
         )
 
     # 1. Generate possible static selectors from AgentQL element
-    locators = _locator_attributes_css(
+    generated = _locator_attributes_css(
         found,
         timeout_ms
     )
 
-    # 2. Validate selectors on the original website
-    locators = Validation_strategy_same_site(
-        page=page,
-        found=found,
-        locators=locators,
-        timeout=timeout_ms
-    )
-
-    if not locators:
+    if not generated:
         warnings.warn(f"No reusable selector found for {element_name}", stacklevel=2)
         return found
 
-    if url_2 is not None:
+    # Keep rejected candidates for the CSV, but never return them.
+    locators = Validation_strategy_same_site(
+        page=page,
+        found=found,
+        locators=generated,
+        timeout=timeout_ms
+    )
+
+    if locators and verification_url:
         verification_page = _new_verification_page(page)
         try:
             with verification_navigation(verification_page):
@@ -404,52 +496,36 @@ def find_element(
                     prompt=prompt,
                     website=url_2,
                     timeout=timeout_ms,
+                    resolver=resolver,
                 )
         finally:
             verification_page.close()
 
-        if not locators:
-            warnings.warn(f"No selector passed secondary validation for {element_name}", stacklevel=2)
-            return found
+    # Refresh only this page pair and field. Preserve first insertion times.
+    previous = {
+        row["value"]: row["added_at"] for row in rows
+        if matches(row) and row["kind"] == "css"
+    }
+    rows = [row for row in rows if not matches(row)]
+    now = datetime.now(timezone.utc).isoformat()
+    accepted = set(locators)
+    for selector in generated:
+        rows.append({
+            "url": url,
+            "verification_url": verification_url,
+            "element_name": element_name,
+            "kind": "css",
+            "value": selector,
+            "validity": success if selector in accepted else "INVALID",
+            "added_at": previous.get(selector) or now,
+        })
 
-    # 4. Remove old selectors for this URL + element
-    rows = [
-        row
-        for row in rows
-        if not matches(row)
-    ]
+    _stage_csv(pending_path, rows)
+    _save_pending_csv(pending_path, path)
 
-    # 5. Add newly validated selectors in their current order
-    for selector in locators:
-        rows.append(
-            {
-                "url": url,
-                "element_name": element_name,
-                "kind": "css",
-                "value": selector,
-            }
-        )
-
-    # 6. Save selectors to CSV
-    path.parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    with path.open(
-        "w",
-        newline="",
-        encoding="utf-8"
-    ) as stream:
-
-        writer = csv.DictWriter(
-            stream,
-            fieldnames=FIELDS
-        )
-
-        writer.writeheader()
-        writer.writerows(rows)
-
+    if not locators:
+        warnings.warn(f"No reusable selector found for {element_name}", stacklevel=2)
+        return found
     return page.locator(locators[0])
 
 def Validation_strategy_same_site(
@@ -484,7 +560,9 @@ def validation_strategy_another_site(
     locators: list[str],
     prompt: str,
     website: str | None = None,
-    timeout: int = 1500
+    timeout: int = 1500,
+    *,
+    resolver: LocatorResolver | None = None,
 ) -> list[str]:
 
     website = validate_website_url(website)
@@ -494,11 +572,12 @@ def validation_strategy_another_site(
         wait_until="domcontentloaded"
     )
 
-    found = get_agentql_locator(
-        page=page,
-        prompt=prompt,
-        timeout=timeout
+    found = (
+        get_agentql_locator(page, prompt, timeout)
+        if resolver is None else resolver(page, prompt)
     )
+    if found is None or not _works(found, timeout):
+        raise LookupError(f"Verification prompt did not find one visible element: {prompt}")
 
     return Validation_strategy_same_site(
         page,
@@ -611,6 +690,8 @@ def static_substitute_of_get_by_propmpt(self, *args, **kwargs):
 #This function should swap AgentQL version with static call of function
 @pytest.fixture
 def monkeypathing_function(monkeypatch):
+    from agentql.ext.playwright.sync_api import Page as AgentQLPage
+
     monkeypatch.setattr(
         AgentQLPage,
         "get_by_prompt",

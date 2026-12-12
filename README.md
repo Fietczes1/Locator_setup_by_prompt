@@ -1,18 +1,22 @@
 # Simple self-healing locators
 
-Synchronous prototype: read CSV → try locators in order → use AgentQL
-`get_by_prompt()` if all fail → inspect DOM → save standard locators → return.
+This synchronous Playwright prototype returns one locator. On a cache miss
+it records every generated CSS candidate, including rejected ones, in CSV.
+See the [lookup flowchart](PROJECT_FLOWCHART.md) and
+[snapshot flowchart](LOCAL_HTML_NAVIGATION_FLOWCHART.md).
 
 ## Setup
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt pytest
 .\.venv\Scripts\python.exe -m playwright install chromium
 $env:AGENTQL_API_KEY = "your-api-key"
 ```
 
-AgentQL provides `get_by_prompt()`; it is not a native Playwright method.
-An API key and network access are needed only for the prompt fallback.
+Install pytest and Playwright with Chromium for cache lookups or a custom
+resolver. For the default prompt fallback, also install AgentQL and configure
+its API key and network access. The full requirements file includes the
+optional integrations used by the examples.
 See https://docs.agentql.com/python-sdk/installation.
 
 ## Usage
@@ -41,37 +45,55 @@ use a page created with `browser.new_context().new_page()` to share browser
 context state with the temporary verification page. A page created directly
 with `browser.new_page()` uses a separate context for verification.
 
+To supply your own recovery logic, pass `resolver=resolve`, where
+`resolve(page, prompt)` returns a Playwright locator or `None`. The same
+resolver runs on the source and verification pages. With the default
+resolver, AgentQL is loaded only when a stored locator cannot be reused.
+
 ## CSV format
 
 ```csv
-url,element_name,kind,value
-https://example.com,more_info,css,#more-info
-https://example.com,more_info,text,Learn more
+url,verification_url,element_name,kind,value,validity,added_at
+https://example.com/a,https://example.com/b,title,css,h1.title,VALID,2026-12-11T12:00:00+00:00
+https://example.com/a,https://example.com/b,title,css,h1#job123,INVALID,2026-12-11T12:00:00+00:00
 ```
 
-Supported kinds: `css`, `text`, `label`, `placeholder`, `alt`, `title`.
-Text-based kinds use exact matching. The CSV may be missing or empty on the
-first run; after successful healing the library creates it with the header and
-generated locator rows. If the prompt finds no reusable DOM attributes, it
-returns the element with a warning and leaves the CSV unchanged.
-Rows are tried in file order, scoped by exact URL and element name. Malformed
-CSV raises an error; invalid selectors and unsupported kinds are skipped.
+Recovery saves every generated attribute selector in DOM attribute order.
+A selector must uniquely match the intended element on the source and,
+when supplied, the verification page. VALID means both checks passed.
+SINGLE_PAGE means only the source was requested and it passed.
+INVALID rows remain available for inspection and are skipped during lookup.
+Legacy four-column rows (url, element_name, kind, value) remain usable for
+source-only calls. The next write migrates them with UNKNOWN and blank dates.
 
-Each call reads CSV and navigates to the URL. A stored locator works when it
-matches exactly one visible element (default wait: 1500 ms per locator;
-override with `timeout_ms`). This cannot detect a locator that matches the
-wrong visible element and does not guarantee click/fill actionability.
+The cache key combines both exact URLs (blank verification URL if omitted)
+and element_name. Recovery replaces that group's candidates, preserving UTC
+added_at for retained CSS selectors. Cache hits check uniqueness and visibility
+on the source only. The first working locator is returned. If no candidate
+passes, the original resolved locator is returned with a warning. No attributes
+or a failed prompt leave the CSV unchanged.
 
-Healing uses test IDs, IDs, names, ARIA labels, associated labels, placeholders,
-alt text, titles and short visible text. Only candidates matching the same unique
-DOM element are saved. Existing rows for that URL/name are replaced; other rows
-are preserved. If no reusable candidate exists, the found locator is returned
-with a warning and CSV stays unchanged. Failed prompt lookup leaves CSV untouched.
+Supported kinds include css, text, label, placeholder, alt and title.
+Malformed CSV raises an error. Missing and empty files are supported.
 
-This prototype supports page-level locators, one process writing CSV, and no
-iframe-specific recovery or positional selector generation.
+On recovery, the library stages a complete update next to the CSV, for example
+`locators.csv.pending`. A separate process replaces the CSV and reports the
+result before `find_element()` returns. The library reuses the process and
+closes it when the calling Python program exits. If replacement fails, the
+call raises `OSError` and the pending update stays on disk. The next call for
+the same CSV retries the replacement before reading the cache or navigating.
+
+This prototype supports page-level locators, one calling process updating a
+given CSV, and no iframe-specific recovery or positional selector generation.
 
 ## Tests
+
+Run `python -m pytest -q tests` for local regression tests. The
+[Hitachi fixtures](tests/fixtures/hitachi/README.md) cover page pairs,
+rejected selectors, legacy CSV migration and retries after a failed save.
+No live AgentQL requests or desktop captures are needed for this suite.
+
+## Optional Windows desktop scenario
 
 Run the job-title scenario with `python -m pytest main.py::test_typical_scenario -s`.
 It substitutes the static job-title selector for AgentQL prompts and enables
@@ -79,7 +101,6 @@ It substitutes the static job-title selector for AgentQL prompts and enables
 
 - `CHROME_EXECUTABLE`: the path to your installed native Chrome executable.
 - `PAGE_LOAD_SECONDS`: used by the original helper; `_2` retains its 5-second opening delay.
-- `SNAPSHOT_PATH`: the fixed local HTML file in the project root.
 
 Every `page.goto(url, **kwargs)` launches an ordinary Chrome window at
 the supplied `url`, waits 5 seconds, presses Ctrl+S, and fills Chrome's Save As
@@ -98,11 +119,10 @@ assets can still be downloading. There is no Downloads UI inspection or
 cancellation/cleanup automation. A retry repeats the existing Chrome launch
 and Ctrl+S steps. PyAutoGUI's emergency fail-safe stops immediately.
 
-The original Playwright `goto` then opens the fixed snapshot, forwarding all
-other navigation arguments unchanged. Each incoming URL is used for capture,
-so validation against a second URL saves that second website.
-The helper restores `goto` when its context exits. Wrap the test page with
-`agentql.wrap(page)` before applying it. Run only one capture at a time.
+The original Playwright `goto` then opens the snapshot and forwards the
+remaining navigation arguments. The source and verification pages have
+separate temporary paths for each run. The helper restores `goto` when its
+context exits. Run only one native Chrome capture at a time.
 The test page is still controlled by Playwright; native Chrome handles capture.
 The ordinary command-line run continues to navigate directly to live URLs.
 
@@ -128,7 +148,7 @@ from local_html_navigation import (
 
 save_native_chrome_snapshot_3("https://example.com", SNAPSHOT_PATH)
 
-# Alternatively, use an already wrapped AgentQL page:
+# Alternatively, use the capture method with a Playwright page:
 with local_html_navigation(page, snapshot_saver=save_native_chrome_snapshot_3):
     page.goto("https://example.com")
 ```
