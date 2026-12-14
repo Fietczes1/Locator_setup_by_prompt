@@ -3,6 +3,7 @@
 import atexit
 import csv
 from datetime import datetime, timezone
+import logging
 import json
 import os
 import subprocess
@@ -16,14 +17,10 @@ from threading import Lock
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
-import pytest
+from filelock import FileLock
 from playwright.sync_api import Error, Locator, Page
 
 def validate_website_url(website: str) -> str:
-    from pathlib import Path
-    from urllib.parse import urlparse
-    from urllib.request import url2pathname
-
     local_path = Path(website).expanduser()
 
     if local_path.is_file() and local_path.suffix.lower() in (".html", ".htm"):
@@ -90,7 +87,7 @@ def _read(path):
         reader = csv.DictReader(stream)
 
         fields = tuple(reader.fieldnames or ())
-        if fields not in (LEGACY_FIELDS, FIELDS):
+        if fields not in (LEGACY_FIELDS, FIELDS, FIELDS + ("cache_key",)):
             raise ValueError(
                 f"CSV must have these columns: {','.join(FIELDS)}"
             )
@@ -123,7 +120,8 @@ def _stage_csv(pending_path, rows):
             delete=False,
         ) as stream:
             temporary_path = Path(stream.name)
-            writer = csv.DictWriter(stream, fieldnames=FIELDS)
+            fields = FIELDS + ("cache_key",) if any("cache_key" in row for row in rows) else FIELDS
+            writer = csv.DictWriter(stream, fieldnames=fields)
             writer.writeheader()
             writer.writerows(rows)
             stream.flush()
@@ -311,10 +309,8 @@ def get_agentql_locator(
     if found is not None and found.count() > 1:
         found = get_common_ancestor_locator(found)
     if found is not None:
-        original = found
         found = go_up_until_tag(found)
-        with open("AI_result.csv", mode="a", encoding="utf-8") as stream:
-            stream.write(f"{original}\n{found}\n")
+        logging.getLogger(__name__).debug("Resolved target via AgentQL")
 
     if found is None or not _works(found, timeout):
         raise LookupError(
@@ -337,49 +333,49 @@ def _works(locator, timeout):
         return False
 
 
-def _locator_attributes_outdated(found, timeout):
-    new_attributes = found.evaluate(
-        """
-        el => Object.fromEntries([
-            ["tag", el.tagName.toLowerCase()],
-            ...el.getAttributeNames().map(
-                name => [name, el.getAttribute(name)]
-            ),
-            ["text", (el.innerText || "").trim()]
-        ])
-        """,
-        timeout=timeout
-    )
-
-    return [
-        f"{key}=\"{value}\""
-        for key, value in new_attributes.items()
-    ]
-
 def _locator_attributes_css(found, timeout):
-    data = found.evaluate(
-        """
-        el => ({
-            attributes: el.getAttributeNames().map(
-                name => `${el.tagName.toLowerCase()}[${name}="${el.getAttribute(name)}"]`
-            ),
-            text: (el.innerText || "").trim()
-        })
+    """Quote CSS strings without changing ordinary, previously cached values."""
+    return found.evaluate(
+        r"""
+        el => {
+            const quote = value => value.replace(/["\\\x00-\x1f\x7f]/g,
+                c => "\\" + c.codePointAt(0).toString(16) + " ");
+            const tag = CSS.escape(el.localName);
+            return el.getAttributeNames().map(name =>
+                tag + '[' + CSS.escape(name) + '="' + quote(el.getAttribute(name)) + '"]'
+            );
+        }
         """,
-        timeout=timeout
+        timeout=timeout,
     )
 
-    # locators = [data["tag"]]
-    #
-    # for name, value in data["attributes"].items():
-    #     value = value.replace("\\", "\\\\").replace('"', '\\"')
-    #     locators.append(f'[{name}="{value}"]')
-    #
-    # if data["text"]:
-    #     text = data["text"].replace("\\", "\\\\").replace('"', '\\"')
-    #     locators.append(f'text="{text}"')
 
-    return data["attributes"] #locators
+class MemoryCache:
+    """Pass the same instance across calls to reuse selectors without disk I/O."""
+
+    def __init__(self):
+        self._rows = []
+        self._lock = Lock()
+
+    def clear(self):
+        with self._lock:
+            self._rows.clear()
+
+
+class _CsvCache:
+    def __init__(self, path):
+        self.path = Path(path).absolute()
+        self.pending = self.path.with_name(self.path.name + ".pending")
+        self.lock = FileLock(str(self.path) + ".lock", timeout=15)
+
+    def read(self):
+        if self.pending.exists():
+            _save_pending_csv(self.pending, self.path)
+        return _read(self.path)
+
+    def save(self, rows):
+        _stage_csv(self.pending, rows)
+        _save_pending_csv(self.pending, self.path)
 
 
 def _new_verification_page(page: Page) -> Page:
@@ -397,30 +393,47 @@ def find_element(
     page: Page,
     url: str,
     url_2: str | None,
-    csv_path: str | Path,
+    csv_path: str | Path | MemoryCache | None,
     element_name: str,
     prompt: str,
     *,
     timeout_ms: int = 1500,
     navigate: bool = True,
+    cache_key: str | None = None,
+    force_refresh: bool = False,
+    cache_validator: Callable[[Locator], bool] | None = None,
     verification_navigation=nullcontext,
     resolver: LocatorResolver | None = None,
 ) -> Locator:
     """Find a locator on page, using resolver(page, prompt) on cache misses.
 
     Pass None for url_2 to skip cross-page verification. Without a custom
-    resolver, recovery loads AgentQL when needed.
+    resolver, recovery loads AgentQL when needed. Pass a MemoryCache instance
+    or None instead of a CSV path for in-memory or disabled persistence.
+    cache_key replaces the source URL for matching only. force_refresh skips
+    cache hits. cache_validator can reject a visible but incorrect cached match.
     """
 
     if timeout_ms <= 0:
         raise ValueError("timeout_ms must be positive")
 
-    path = Path(csv_path).absolute()
-    pending_path = path.with_name(f"{path.name}.pending")
-    if pending_path.exists():
-        _save_pending_csv(pending_path, path)
+    if cache_key is not None and (not isinstance(cache_key, str) or not cache_key.strip()):
+        raise ValueError("cache_key must be a non-empty string")
 
-    rows = _read(path)
+    memory = csv_path if isinstance(csv_path, MemoryCache) else None
+    disk = _CsvCache(csv_path) if csv_path is not None and memory is None else None
+    if disk:
+        # Atomic replacement permits read-only lookups without creating a lock file.
+        if disk.pending.exists():
+            with disk.lock:
+                rows = disk.read()
+        else:
+            rows = _read(disk.path)
+    elif memory:
+        with memory._lock:
+            rows = memory._rows.copy()
+    else:
+        rows = []
 
     if navigate:
         page.goto(url)
@@ -430,14 +443,14 @@ def find_element(
 
     def matches(row):
         return (
-            row["url"] == url
+            row.get("cache_key", "") == (cache_key or "")
+            and (cache_key is not None or row["url"] == url)
             and row["element_name"] == element_name
             and row["verification_url"] == verification_url
         )
 
     # Try already stored locators from CSV
-    for row in rows:
-
+    for row in ([] if force_refresh else rows):
         if not matches(row):
             continue
         if row["validity"] != success and not (
@@ -455,11 +468,12 @@ def find_element(
         except ValueError:
             continue
 
-        if _works(candidate, timeout_ms):
+        if _works(candidate, timeout_ms) and (
+            cache_validator is None or cache_validator(candidate)
+        ):
             return candidate
 
     # No stored locator worked.
-    # Use AgentQL to find the element.
 
     found = get_agentql_locator(page, prompt) if resolver is None else resolver(page, prompt)
 
@@ -501,27 +515,37 @@ def find_element(
         finally:
             verification_page.close()
 
-    # Refresh only this page pair and field. Preserve first insertion times.
-    previous = {
-        row["value"]: row["added_at"] for row in rows
-        if matches(row) and row["kind"] == "css"
-    }
-    rows = [row for row in rows if not matches(row)]
-    now = datetime.now(timezone.utc).isoformat()
-    accepted = set(locators)
-    for selector in generated:
-        rows.append({
-            "url": url,
-            "verification_url": verification_url,
-            "element_name": element_name,
-            "kind": "css",
-            "value": selector,
-            "validity": success if selector in accepted else "INVALID",
-            "added_at": previous.get(selector) or now,
-        })
+    def refresh(rows):
+        # Refresh only this page pair and field. Preserve first insertion times.
+        previous = {
+            row["value"]: row["added_at"] for row in rows
+            if matches(row) and row["kind"] == "css"
+        }
+        updated = [row for row in rows if not matches(row)]
+        now = datetime.now(timezone.utc).isoformat()
+        accepted = set(locators)
+        for selector in generated:
+            updated.append({
+                **({"cache_key": cache_key} if cache_key else {}),
+                "url": url,
+                "verification_url": verification_url,
+                "element_name": element_name,
+                "kind": "css",
+                "value": selector,
+                "validity": success if selector in accepted else "INVALID",
+                "added_at": previous.get(selector) or now,
+            })
 
-    _stage_csv(pending_path, rows)
-    _save_pending_csv(pending_path, path)
+        return updated
+
+    # Re-read inside the write lock so other fields saved during recovery survive.
+    if disk:
+        disk.path.parent.mkdir(parents=True, exist_ok=True)
+        with disk.lock:
+            disk.save(refresh(disk.read()))
+    elif memory:
+        with memory._lock:
+            memory._rows = refresh(memory._rows)
 
     if not locators:
         warnings.warn(f"No reusable selector found for {element_name}", stacklevel=2)
@@ -583,227 +607,5 @@ def validation_strategy_another_site(
         page,
         found,
         locators,
-    30000
+        timeout
     )
-
-
-@pytest.fixture(scope="session")
-def playwright_instance():
-    from playwright.sync_api import sync_playwright
-
-    playwright = sync_playwright().start()
-
-    yield playwright
-
-    playwright.stop()
-
-
-@pytest.fixture(scope="session")
-def browser(playwright_instance):
-    browser = playwright_instance.chromium.launch(
-        headless=False
-    )
-
-    yield browser
-
-    browser.close()
-
-
-@pytest.fixture
-def page(browser):
-    context = browser.new_context()
-
-    page = context.new_page()
-
-    yield page
-
-    context.close()
-
-
-@pytest.fixture
-def job_title_locator(page):
-    page.set_content(
-        """
-        <html>
-            <body>
-                <h1
-                    data-scroll-id="job-title"
-                    data-test="text-positionName"
-                    class="offer-view_oheatec"
-                    tf623_id="147"
-                >
-                    QA Engineer
-                </h1>
-            </body>
-        </html>
-        """
-    )
-
-    return page.locator(
-        'h1[data-scroll-id="job-title"]'
-        '[data-test="text-positionName"]'
-    )
-
-@pytest.fixture
-def page(browser):
-    context = browser.new_context()
-    page = context.new_page()
-
-    yield page
-
-    context.close()
-
-@pytest.fixture
-def test_page(page):
-    page.set_content("""
-        <html>
-            <body>
-                <h1
-                    data-scroll-id="job-title"
-                    data-test="text-positionName"
-                    class="offer-view_oheatec"
-                    tf623_id="147"
-                >
-                    QA Engineer
-                </h1>
-            </body>
-        </html>
-    """)
-    return page
-
-@pytest.fixture
-def job_title_locator(test_page):
-
-
-    return test_page.locator(
-        'h1[data-scroll-id="job-title"][data-test="text-positionName"]'
-    )
-
-def test_job_title(job_title_locator):
-    result = _locator_attributes_css(job_title_locator, 320000)
-    print(result)
-
-def static_substitute_of_get_by_propmpt(self, *args, **kwargs):
-    locator_argument_for_pracuj_pl_TITLE_test = 'h1[data-scroll-id="job-title"][data-test="text-positionName"]'
-    return self.locator(locator_argument_for_pracuj_pl_TITLE_test)
-
-#This function should swap AgentQL version with static call of function
-@pytest.fixture
-def monkeypathing_function(monkeypatch):
-    from agentql.ext.playwright.sync_api import Page as AgentQLPage
-
-    monkeypatch.setattr(
-        AgentQLPage,
-        "get_by_prompt",
-        static_substitute_of_get_by_propmpt
-    )
-
-def test_Locator_swaping(job_title_locator, test_page, monkeypathing_function):
-
-    locators = Validation_strategy_same_site(
-        page=test_page,
-        found=job_title_locator,
-        locators=_locator_attributes_css(job_title_locator, 320000),
-        timeout=350000
-    )
-
-
-    working_locators = validation_strategy_another_site(
-        page=test_page,
-        locators=locators,
-        prompt="Find on gien vebiste tilte of the work in the advertissement",
-        website="https://www.pracuj.pl/praca/qa-engineer-krakow,oferta,1005048242?sug=oferta_bottom_bd_5",
-        timeout=1500
-    )
-
-    assert len(working_locators) > len(locators)
-
-@pytest.fixture
-def test_validation_strategy_another_site(
-    monkeypatch,page
-):
-    def test_id_generator():
-        while True:
-            yield "1"
-            yield "2"
-
-    ids = test_id_generator()
-
-    def fake_locator_get_by_prompt(self, *args, **kwargs):
-        return self.get_by_test_id(next(ids))
-
-    if not callable(getattr(page, "get_by_prompt", None)):
-        import agentql
-
-    wrapped_page = agentql.wrap(page)
-
-    monkeypatch.setattr(
-        type(wrapped_page),
-        "get_by_prompt",
-        fake_locator_get_by_prompt
-    )
-
-    return wrapped_page
-
-@pytest.mark.parametrize(
-    "url_1, url_2",[
-        (
-        r"C:\Users\Gaming PC\PycharmProjects\Locators_attribute_getter\tests\playwright_locator_test.html",
-        r"C:\Users\Gaming PC\PycharmProjects\Locators_attribute_getter\tests\playwright_locator_test2.html"
-    ),
-        (
-        r"C:\Users\Gaming PC\PycharmProjects\Locators_attribute_getter\tests\playwright_locator_test2.html",
-        r"C:\Users\Gaming PC\PycharmProjects\Locators_attribute_getter\tests\playwright_locator_test.html"
-    )]
-)
-
-#This test shoud prove that even when AI engine will miss then algorith will found proper box to hget text to analyzis
-def test_test_validation_strategy_another_site(test_validation_strategy_another_site,url_1, url_2):
-    result = find_element(
-            test_validation_strategy_another_site,
-            url_1,
-            url_2,
-            "test_CSV_url_comparision.csv",
-            "Example_locator",
-            "Prompt_placeholder",
-           timeout_ms = 30000
-    )
-    assert result.count() > 0
-
-@pytest.mark.parametrize(
-    "url_1, url_2", [
-        (
-                r"C:\Users\Gaming PC\PycharmProjects\Locators_attribute_getter\tests\playwright_locator_test.html",
-                r"C:\Users\Gaming PC\PycharmProjects\Locators_attribute_getter\tests\playwright_locator_test2.html"
-        ),
-        (
-                r"C:\Users\Gaming PC\PycharmProjects\Locators_attribute_getter\tests\playwright_locator_test2.html",
-                r"C:\Users\Gaming PC\PycharmProjects\Locators_attribute_getter\tests\playwright_locator_test.html"
-        )]
-)
-
-def test_get_common_ancestor_locator(page, url_1, url_2):
-
-    from itertools import combinations
-
-    page.goto(url_1)
-    result_1 = get_common_ancestor_locator(page.get_by_test_id("1"))
-    result_2 = get_common_ancestor_locator(page.get_by_test_id("2"))
-
-
-    assert result_1.evaluate(
-        "(el, target) => el === target",
-         result_2.element_handle()
-    )
-
-    page.goto(url_2)
-
-    result_3 = get_common_ancestor_locator(page.get_by_test_id("1"))
-    result_4 = get_common_ancestor_locator(page.get_by_test_id("2"))
-
-    assert result_3.evaluate(
-        "(el, target) => el === target",
-         result_4.element_handle()
-    )
-
-

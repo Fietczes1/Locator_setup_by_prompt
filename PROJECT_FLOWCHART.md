@@ -6,7 +6,7 @@ library; its internals are documented in [LOCAL_HTML_NAVIGATION_FLOWCHART.md](LO
 
 ## Entry points
 
-The CLI parses five arguments and calls `main()`. Python callers can supply
+The CLI parses four or five positional arguments and optional flags and calls `main()`. Python callers can supply
 their own Playwright page to `find_element()`. With `navigate=False`, the source
 page stays open at its current location. Snapshot mode uses separate temporary
 files for the source and verification pages.
@@ -15,11 +15,11 @@ files for the source and verification pages.
 
 ```mermaid
 flowchart TD
-    Start["Retry pending CSV replacement, then read cache"] --> Nav{"Navigate?"}
+    Start["Read CSV or memory cache, retry pending writes if present"] --> Nav{"Navigate?"}
     Nav -->|Yes| Load["Open source URL"]
     Nav -->|No| Cache
-    Load --> Cache["Filter by source URL, verification URL, field and validity"]
-    Cache --> Hit{"First unique visible match?"}
+    Load --> Cache["Match source URL or key, verification URL, field and validity"]
+    Cache --> Hit{"Reuse enabled and unique visible match accepted by validator?"}
     Hit -->|Yes| Return["Return one locator"]
     Hit -->|No| Resolve["Resolve target with custom resolver or AgentQL"]
     Resolve --> Generate{"Any attribute selectors?"}
@@ -28,8 +28,11 @@ flowchart TD
     Check --> Verify{"Verification URL and surviving candidates?"}
     Verify -->|Yes| Second["Repeat checks against target on separate page, then close it"]
     Verify -->|No| Save
-    Second --> Save["Stage all generated selectors with validity and UTC timestamp"]
-    Save --> Worker["Worker replaces destination CSV"]
+    Second --> Save{"Storage mode?"}
+    Save -->|CSV| Worker["Lock, merge latest rows, stage and replace CSV"]
+    Save -->|Memory| RAM["Refresh group in memory"]
+    RAM --> Accepted
+    Save -->|Disabled| Accepted
     Worker --> Accepted{"Any accepted selector?"}
     Accepted -->|Yes| Return
     Accepted -->|No| Fallback

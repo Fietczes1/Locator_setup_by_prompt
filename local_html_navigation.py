@@ -5,7 +5,8 @@ from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import subprocess
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
+from filelock import FileLock
 import time
 from unittest.mock import patch
 from uuid import uuid4
@@ -36,6 +37,11 @@ def _wait_for_saved_file(path, timeout=SAVE_TIMEOUT_SECONDS):
     raise TimeoutError(f"Chrome did not finish saving HTML to {path}")
 
 #function with feedback from process
+# Only one native capture may own the keyboard and Save As dialog at a time.
+_desktop_lock = FileLock(Path(gettempdir()) / "locator-chrome-capture.lock", timeout=300)
+
+
+@_desktop_lock
 def save_native_chrome_snapshot(url, snapshot_path):
     """Open ordinary Chrome, wait, and use its native Save As dialog.
 
@@ -87,6 +93,7 @@ def save_native_chrome_snapshot(url, snapshot_path):
     # Leave the user's native browser window open; never terminate Chrome.
 
 #Simpleiest function awithout feedback from process
+@_desktop_lock
 def save_native_chrome_snapshot_2(url, snapshot_path):
     import pyautogui
 
@@ -190,12 +197,3 @@ def local_html_navigation(page, snapshot_path=None, *, snapshot_saver=None):
 
         with patch.object(page, "goto", goto_local_snapshot):
             yield page
-
-def test_save_native_chrome_snapshot_2():
-    save_native_chrome_snapshot_2("https://www.pracuj.pl/praca/senior-qa-manual-tester-wroclaw,oferta,1005047745?sug=oferta_bottom_bd_6", SNAPSHOT_PATH)
-
-def test_save_native_chrome_snapshot():
-    save_native_chrome_snapshot("https://www.pracuj.pl/praca/senior-qa-manual-tester-wroclaw,oferta,1005047745?sug=oferta_bottom_bd_6", SNAPSHOT_PATH)
-
-def test_save_native_chrome_snapshot_3():
-    save_native_chrome_snapshot_3("https://www.pracuj.pl/praca/senior-qa-manual-tester-wroclaw,oferta,1005047745?sug=oferta_bottom_bd_6", SNAPSHOT_PATH)

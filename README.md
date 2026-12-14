@@ -7,36 +7,55 @@ See the [lookup flowchart](PROJECT_FLOWCHART.md) and
 
 ## Setup
 
+Use Python 3.10 or newer. From a checkout, in an active virtual environment:
+
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt pytest
-.\.venv\Scripts\python.exe -m playwright install chromium
-$env:AGENTQL_API_KEY = "your-api-key"
+python -m pip install .
+python -m playwright install chromium
+python -I examples/offline.py
 ```
 
-Install pytest and Playwright with Chromium for cache lookups or a custom
-resolver. For the default prompt fallback, also install AgentQL and configure
-its API key and network access. The full requirements file includes the
-optional integrations used by the examples.
-See https://docs.agentql.com/python-sdk/installation.
+The example prints Save after recovering a selector on local HTML and reusing
+it from CSV. No API key is required. Install optional features as needed:
+
+- `python -m pip install ".[agentql]"` for default recovery. Configure
+  `AGENTQL_API_KEY` and network access.
+- `python -m pip install ".[snapshot]"` for Windows desktop capture.
+- `python -m pip install -e ".[test]"` for local tests.
 
 ## Usage
 
 ```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 from playwright.sync_api import sync_playwright
 from self_healing import find_element
 
-with sync_playwright() as pw:
-    with pw.chromium.launch() as browser:
-        page = browser.new_context().new_page()
-        locator = find_element(
-            page, "https://example.com", None, "locators.csv",
-            "more_info", "The link to learn more about example domains",
-        )
-        locator.click()
+
+def main():
+    with TemporaryDirectory() as folder, sync_playwright() as pw:
+        with pw.chromium.launch() as browser:
+            page = browser.new_context().new_page()
+            page.set_content('<button data-testid="save">Save</button>')
+            csv_path = Path(folder) / "locators.csv"
+            args = (page, "https://example.test/edit", None, csv_path, "save", "Save")
+            find_element(*args, navigate=False, resolver=lambda p, _: p.get_by_role("button"))
+            # The second lookup must work without the resolver or AgentQL.
+            saved = find_element(*args, navigate=False)
+            assert saved.inner_text() == "Save"
+            print(saved.inner_text())
+
+
+if __name__ == "__main__":
+    main()
 ```
 
-Or run `python main.py URL VERIFICATION_URL CSV_PATH ELEMENT_NAME "description of the element"`.
-The CLI prints the element's HTML and closes the browser.
+The installed CLI prints the matched element HTML and closes the browser.
+Run `locator-heal URL [VERIFICATION_URL] CSV_PATH ELEMENT_NAME "prompt"`.
+Omit the verification argument for source-only recovery. The optional flags
+`--cache-key NAME` and `--force-refresh` match the Python options below.
+The source checkout also supports `python main.py` with the same arguments.
 
 Pass `None` as the verification URL to validate recovered selectors only on
 the source page. Pass `navigate=False` to search an already-open page while
@@ -66,12 +85,71 @@ INVALID rows remain available for inspection and are skipped during lookup.
 Legacy four-column rows (url, element_name, kind, value) remain usable for
 source-only calls. The next write migrates them with UNKNOWN and blank dates.
 
-The cache key combines both exact URLs (blank verification URL if omitted)
-and element_name. Recovery replaces that group's candidates, preserving UTC
-added_at for retained CSS selectors. Cache hits check uniqueness and visibility
-on the source only. The first working locator is returned. If no candidate
-passes, the original resolved locator is returned with a warning. No attributes
-or a failed prompt leave the CSV unchanged.
+## How the selector cache works
+
+The cache stores selector strings. Each lookup builds fresh Playwright
+locators on the supplied page. Choose a backend with the `csv_path` argument:
+
+| Value | Lifetime |
+|---|---|
+| A path | The CSV persists across runs. Each lookup reads the file. |
+| A shared `MemoryCache()` from `self_healing` | Reuse the instance until `clear()` or process exit. |
+| `None` | Always resolve and validate. No selectors are stored. |
+
+By default, the key is `(url, verification_url, element_name)`. Both URLs
+are compared exactly, including query strings. The prompt and resolver are
+outside the key. Use a distinct field name if the intended target changes.
+
+Pass `cache_key="example.test/job-detail"` to share a template across source
+URLs. This replaces only the source part of the key. Include the site and
+template in your key to prevent unrelated pages sharing selectors. Verification
+URL and field must still match. Keyed rows store the actual source URL from
+recovery and append an optional eighth CSV column, `cache_key`. Older four-
+and seven-column files remain readable. Blank keys retain exact URL matching.
+
+Use `force_refresh=True` to skip reuse and run recovery again. Pass a predicate
+such as `cache_validator=lambda loc: loc.get_attribute("role") == "heading"`
+to reject an otherwise unique visible cached match. A false result tries the
+next candidate. Exceptions propagate. This predicate runs on cache hits only.
+With `navigate=False`, the caller must ensure the open page matches `url`.
+
+| Call using the same source and field | Eligible rows |
+|---|---|
+| Verification URL B | VALID for that exact pair A/B |
+| Verification URL C | VALID for A/C, even if A/B already exists |
+| No verification URL | SINGLE_PAGE or UNKNOWN with an empty verification URL |
+
+### Cache hit
+
+Rows are tried in file order. Each eligible selector must match exactly one
+element and be visible on the source page (default timeout 1500 ms per attempt).
+The first passing locator accepted by the optional validator is returned immediately. The resolver and secondary
+page are skipped and the row is unchanged. VALID describes the last recovery.
+It cannot guarantee that a unique visible match still represents the intended
+field. There is no automatic expiration or periodic revalidation.
+
+### Cache miss and refresh
+
+If no eligible row works, the resolver identifies the target. For example,
+when a saved ID stops matching but a later class selector still works, that
+is a hit. Recovery starts only when all eligible candidates fail.
+
+Recovery checks generated CSS selectors against the resolved DOM node.
+Only source matches proceed to optional verification against a separately
+resolved target. A successful write replaces the entire group for this key,
+including any old manual entries. Other groups survive. Retained CSS values
+keep their original UTC `added_at` when known. This is an insertion timestamp,
+not the time of the last successful lookup. The file holds the current set
+of candidates, not a history of removed selectors.
+
+The API returns one Playwright locator so callers can immediately use
+`locator.click()` or `locator.fill(...)`. The CSV contains all generated
+candidates, including rejected ones. If all fail, the library records them
+as INVALID and returns the resolved source locator with a warning. Without
+attributes it returns that locator with a warning and skips the write.
+A failed target lookup raises an error without replacing the group.
+
+### Storage and failure handling
 
 Supported kinds include css, text, label, placeholder, alt and title.
 Malformed CSV raises an error. Missing and empty files are supported.
@@ -83,24 +161,27 @@ closes it when the calling Python program exits. If replacement fails, the
 call raises `OSError` and the pending update stays on disk. The next call for
 the same CSV retries the replacement before reading the cache or navigating.
 
-This prototype supports page-level locators, one calling process updating a
-given CSV, and no iframe-specific recovery or positional selector generation.
+Writers using this version coordinate via a sibling `.lock` file with a
+15-second acquisition timeout. Before replacing a group, each writer rereads
+the file under the lock to preserve unrelated updates. For simultaneous
+recoveries of the same key the last write wins. Use a local filesystem.
+Iframe-specific recovery and positional selector generation are unsupported.
 
 ## Tests
 
-Run `python -m pytest -q tests` for local regression tests. The
-[Hitachi fixtures](tests/fixtures/hitachi/README.md) cover page pairs,
-rejected selectors, legacy CSV migration and retries after a failed save.
-No live AgentQL requests or desktop captures are needed for this suite.
+Run `python -m pytest -q tests` for local regression tests. The suite
+requires Chromium and the AgentQL package. No live AgentQL requests or
+desktop captures are needed by default. In a checkout with the local Hitachi
+suite, set `RUN_HITACHI_LIVE=1`, `AGENTQL_API_KEY`, `HITACHI_JOB_URL` and
+`HITACHI_JOB_TITLE` to opt into the live title and employer checks. Optionally
+set `HITACHI_VERIFY_URL` to a second posting. This uses the external service.
 
 ## Optional Windows desktop scenario
 
-Run the job-title scenario with `python -m pytest main.py::test_typical_scenario -s`.
-It substitutes the static job-title selector for AgentQL prompts and enables
-`local_html_navigation.py`. Configure these module-level constants there:
-
-- `CHROME_EXECUTABLE`: the path to your installed native Chrome executable.
-- `PAGE_LOAD_SECONDS`: used by the original helper; `_2` retains its 5-second opening delay.
+See `examples/job_scenarios.py` for optional live examples. Check the URLs
+before use. Configure `CHROME_EXECUTABLE` in `local_html_navigation.py`.
+Native capture helpers share a file lock in the user temporary directory.
+Coordinate other programs that use the keyboard and mouse separately.
 
 Every `page.goto(url, **kwargs)` launches an ordinary Chrome window at
 the supplied `url`, waits 5 seconds, presses Ctrl+S, and fills Chrome's Save As
